@@ -1,0 +1,14 @@
+'use strict';
+const assert=require('node:assert/strict'),test=require('node:test'),T=require('./model.js');
+const close=(a,b,eps=1e-8)=>assert.ok(Math.abs(a-b)<eps,`${a} not within ${eps} of ${b}`);
+test('exact adiabatic heat step',()=>{const s=T.thermalStep(20,20,10,0,20,2);close(s.temp,21);close(s.integralDelta,1)});
+test('exact equilibrium with heat rejection',()=>{let s=T.thermalStep(30,20,10,1,20,12);close(s.temp,30);close(s.integralDelta,120)});
+test('analytic cooling trajectory',()=>{const s=T.thermalStep(40,20,0,2,10,5);close(s.temp,20+20/Math.E);close(s.integralDelta,100*(1-1/Math.E))});
+test('SOC clipping honors energy efficiency',()=>{const p=T.params({initialSOC:.5});const b=T.energyBound(9,.11,p,1);close(b.soc,.1);close(b.power,.01*p.capacityMWh*p.efficiency);const c=T.energyBound(-9,.89,p,1);close(c.soc,.9);close(c.power,-.01*p.capacityMWh/p.efficiency)});
+test('SOC and exact step balance across all presets',()=>{for(const preset of Object.values(T.PRESETS)){for(const mode of ['controlled','passive']){const {metrics,series,p}=T.simulate(preset,mode);assert.ok(metrics.maxResidualKWh<1e-8);assert.ok(series.every(r=>Number.isFinite(r.temperature)&&r.soc>=p.minSOC-1e-10&&r.soc<=p.maxSOC+1e-10));close(series.at(-1).t,24);assert.equal(series.length,289);close(p.thermalKWhPerC*(metrics.endTempC-p.initialTempC),metrics.heatKWh-metrics.passiveKWh-metrics.activeKWh,1e-6)}}});
+test('idle has no resistive heat or cycling stress',()=>{const m=T.simulate(T.PRESETS.idle).metrics;close(m.heatKWh,0);close(m.thermalStress,0);close(m.efc,0)});
+test('controlled cooling lowers desert peak and stress vs passive',()=>{const a=T.simulate(T.PRESETS.desert).metrics,b=T.simulate(T.PRESETS.desert,'passive').metrics;assert.ok(a.peakTempC<b.peakTempC);assert.ok(a.thermalStress<b.thermalStress);assert.ok(a.coolingElectricKWh>0);close(b.coolingElectricKWh,0);close(a.efc,b.efc)});
+test('deterministic seed and ordered uncertainty envelope',()=>{const a=T.ensemble(T.PRESETS.desert,24,42),b=T.ensemble(T.PRESETS.desert,24,42);assert.deepEqual(a,b);assert.ok(a.bands.every(x=>x.p10<=x.p50&&x.p50<=x.p90));assert.ok(a.peakP10<=a.peakP90)});
+test('finite sensitivity and meaningful resistance direction',()=>{const a=T.sensitivity(T.PRESETS.desert);assert.equal(a.length,5);assert.ok(a.every(x=>Number.isFinite(x.high)&&Number.isFinite(x.low)));assert.ok(a.find(x=>x.key==='resistanceOhm').high>0)});
+test('partial final step and bounded inputs',()=>{close(T.simulate({hours:1.01}).series.at(-1).t,1.01);for(const p of [{efficiency:0},{voltageV:0},{minSOC:.9},{resistanceOhm:-1},{dtHours:1e-8},{coolOffC:32},{ambientC:NaN}])assert.throws(()=>T.simulate(p),RangeError);assert.throws(()=>T.ensemble({},1),RangeError)});
+test('zero cooling conductance agrees with passive',()=>{const a=T.simulate({coolingKWPerC:0}),b=T.simulate({coolingKWPerC:0},'passive');close(a.metrics.peakTempC,b.metrics.peakTempC);close(a.metrics.coolingElectricKWh,0)});
